@@ -8,6 +8,7 @@ class Node:
     def __init__(self, id):
         self.nodes = dict()
         self.id = id
+        self.coord = None
 
     def add(self, x):
         if x.id not in self.nodes:
@@ -28,16 +29,18 @@ class Node:
     def is_edge(self):
         return len(self.nodes) == 3
 
-    def find_child_edges(self):
-        return [node for node in iter(self.nodes.values()) if node.is_edge()]
+    def find_child_edges(self, exclusions=[]):
+        return [node for node in iter(self.nodes.values()) if node.is_edge() and node not in exclusions]
 
     def find_child_edges_or_corners(self, exclusions):
         full_list =  [node for node in iter(self.nodes.values()) if node.is_edge() or node.is_corner()]
         return [n for n in full_list if n not in exclusions]
 
+    def unseen_neighbors(self, seen):
+        return [node for node in iter(self.nodes.values()) if node not in seen]
 
     def __repr__(self):
-        return f"<Node {self.id}, num_children={len(self.nodes)}>"
+        return f"<Node {self.id}, num_children={len(self.nodes)}, coord={self.coord}>"
 
 
 
@@ -83,9 +86,50 @@ def remove_edges(graph):
 
     print(graph)
 
+def assign_coords(graph):
+    seen = set()
+    corners = [node for node in iter(graph.values()) if node.is_corner()]
+    corner = corners[0]
+    right = corner.find_child_edges()[0]
+
+    top_row = [corner]
+    while right:
+        top_row.append(right)
+        unseen = right.find_child_edges_or_corners(top_row)
+        next_corner = next((node for node in unseen if node.is_corner()), None)
+        if next_corner:
+            top_row.append(next_corner)
+            break
+        right = unseen[0] if unseen else None
+
+    y=0
+    while True:
+        x=0
+        for node in top_row:
+            node.coord = (x, y)
+            seen.add(node)
+            x += 1
+        y += 1
+        downs = top_row[0].unseen_neighbors(seen)
+        if len(downs) == 0:
+            break
+        next_row = []
+        for node in top_row:
+            down = node.unseen_neighbors(seen)[0]
+            next_row.append(down)
+        top_row = next_row
+    return y
+
 
 graph = construct_graph(read_lines_from_file('../inputs/day6_example.txt'))
 remove_edges(graph)
 
 graph = construct_graph(read_lines_from_file('../inputs/day6.txt'))
 remove_edges(graph)
+
+graph = construct_graph(read_lines_from_file('../inputs/day6_example.txt'))
+height = assign_coords(graph)
+
+print(graph['1'])
+print(graph['2'])
+print(graph['3'])
