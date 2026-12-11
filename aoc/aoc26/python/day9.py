@@ -64,6 +64,15 @@ possibilities = [
     ['|', '-', 'L', 'F', 'J', '7'],  # 1111
 ]
 
+TILE_MASKS = {
+    '|': 12,  # north, south
+    '-': 3,   # east, west
+    'F': 6,   # south, east
+    '7': 5,   # south, west
+    'L': 10,  # north, east
+    'J': 9,   # north, west
+}
+
 def deduce_possible_values(neighbours, from_dir = None):
     """
     Given the neighbours, values can this cell possibly hold
@@ -84,6 +93,7 @@ def deduce_possible_values(neighbours, from_dir = None):
         lookup += 1
         bits += 1
 
+    required_connections = lookup
     if bits < 2:
         # if we have 2 directions there can only be one possibility
         # if there are less than 2, add in the wild cards.
@@ -96,7 +106,10 @@ def deduce_possible_values(neighbours, from_dir = None):
         if neighbours[Direction.WEST] == '.':
             lookup |= 1
 
-    p = possibilities[lookup]
+    p = [
+        tile for tile in possibilities[lookup]
+        if TILE_MASKS[tile] & required_connections == required_connections
+    ]
     if from_dir == Direction.NORTH:
         # coming from the north, so only allow possibilities with North
         p = [x for x in p if x in {'|', 'L', 'J'}]
@@ -106,9 +119,10 @@ def deduce_possible_values(neighbours, from_dir = None):
         p = [x for x in p if x in {'-', 'L', 'F'}]
     if from_dir == Direction.WEST:
         p = [x for x in p if x in {'-', 'J', '7'}]
-    return p
+    return p.copy()
 
 def simple_populate_grid(grid):
+    any_change = False
     grid_changed = True
     width = len(grid[0])
     height = len(grid)
@@ -122,6 +136,8 @@ def simple_populate_grid(grid):
                     if len(deduced_values) == 1:
                         grid[y][x] = deduced_values[0]
                         grid_changed = True
+                        any_change = True
+    return any_change
 
 def num_els(grid, char):
     count = 0
@@ -134,21 +150,21 @@ def num_els(grid, char):
 # NORTH, SOUTH, EAST, WEST
 TILE_EXITS = [['|', 'F', '7'], ['|', 'J', 'L'], ['-', '7', 'J'],['-', 'F', 'L']]
 
-def follow_path(grid, x, y, seen, path_len, max_path, from_dir):
-    seen_key = f"{x},{y}"
-    if seen_key in seen:
-        # looping
-        return False
+EXITS = {
+    '|': [Direction.NORTH, Direction.SOUTH],
+    '-': [Direction.EAST, Direction.WEST],
+    'F': [Direction.SOUTH, Direction.EAST],
+    '7': [Direction.SOUTH, Direction.WEST],
+    'L': [Direction.NORTH, Direction.EAST],
+    'J': [Direction.NORTH, Direction.WEST]
+}
 
-    if path_len == max_path:
-        # done
-        return True
+def navigate(grid, x, y, from_dir):
     char = grid[y][x]
     if char == '#':
-        return False
+        return None
     next_x = x
     next_y = y
-    possible_tiles = []
     next_fromdir = None
     match (char, from_dir):
         case ('F', Direction.SOUTH):
@@ -201,6 +217,19 @@ def follow_path(grid, x, y, seen, path_len, max_path, from_dir):
             possible_tiles = TILE_EXITS[Direction.EAST]
             next_fromdir = Direction.WEST
             
+    return next_x, next_y, next_fromdir, possible_tiles
+
+def follow_path(grid, x, y, seen, path_len, max_path, from_dir):
+    seen_key = f"{x},{y}"
+    if seen_key in seen:
+        # looping
+        return False
+
+    if path_len == max_path:
+        # done
+        return True
+    next_x, next_y, next_fromdir, possible_tiles = navigate(grid, x, y, from_dir)
+           
     if len(possible_tiles) == 0:
         return False
     if next_x < 0 or next_y < 0 or next_x >= len(grid[0]) or next_y >= len(grid):
@@ -277,10 +306,89 @@ part1('../inputs/day9.txt')
 
 # --------------------------------------
 
+def forms_short_loop(grid, x, y, from_dir):
+    """
+    Returns True if the path from (x,y) in direction from_dir forms a short loop.
+    A short loop is defined as a path that returns to the starting point.
+    Assume that the grid is valid so far so we will not see a loop otherwise (no need to track where we have been).
+    Also, If we go out of bounds or hit a #, then we treat it like a short loop because the path is invalid.
+    """
+    start = (x, y)
+    tiles_to_reset = []
+    try:
+        while True:
+            if grid[y][x] == '#':
+                # okay, not a short loop, but it is not a valid path either.
+                return True
+
+            result = navigate(grid, x, y, from_dir)
+            if result is None:
+                return True     # Invalid path, so treat it like a short loop.
+            next_x, next_y, next_fromdir, possible_tiles = result
+            if next_x < 0 or next_y < 0 or next_x >= len(grid[0]) or next_y >= len(grid):
+                return True     # Out of bounds, so treat it like a short loop.
+
+            next_pos = (next_x, next_y)
+            if next_pos == start:
+                return grid[start[1]][start[0]] in possible_tiles
+
+            next_tile = grid[next_y][next_x]
+            if next_tile == '#':
+                return True
+            if next_tile == '.':
+                candidates = deduce_possible_values(
+                    get_neighbours(grid, next_x, next_y), next_fromdir
+                )
+                candidates = [tile for tile in candidates if tile in possible_tiles]
+                if len(candidates) != 1:
+                    return False
+                grid[next_y][next_x] = candidates[0]
+                tiles_to_reset.append(next_pos)
+            elif next_tile not in possible_tiles:
+                return True     # Invalid path, so treat it like a short loop.
+
+            x, y, from_dir = next_x, next_y, next_fromdir
+    finally:
+        for tile_x, tile_y in tiles_to_reset:
+            grid[tile_y][tile_x] = '.'
+
+def eliminate_short_loops(grid):
+    any_change = False
+    grid_changed = True
+    width = len(grid[0])
+    height = len(grid)
+    while grid_changed:
+        grid_changed = False
+        for y in range(0, height):
+            for x in range(0, width):
+                if grid[y][x] == '.':
+                    neighbours = get_neighbours(grid, x, y)
+                    deduced_values = deduce_possible_values(neighbours)
+                    if len(deduced_values) > 1:
+                        # Eliminate candidates whose forced path forms a short loop.
+                        for candidate in deduced_values.copy():
+                            grid[y][x] = candidate
+                            if forms_short_loop(grid, x, y, EXITS[candidate][0]):
+                                # this candidate forms a short loop, so eliminate it.
+                                deduced_values.remove(candidate)
+                        if len(deduced_values) == 1:
+                            grid[y][x] = deduced_values[0]
+                            grid_changed = True
+                            any_change = True
+                        else:
+                            grid[y][x] = '.'
+    return any_change
+
 def part2(filename, debug = True):
     lines = read_lines_from_file(filename)
     grid = build_grid_from_lines(lines)
-    simple_populate_grid(grid)
+    while True:
+        any_change = simple_populate_grid(grid)
+        any_change |= eliminate_short_loops(grid)
+        if not any_change:
+            break
+
+    # Hopefully there are not many '.' cells left now so the DFS will be quick.
     fully_populate_grid(grid)
     if debug:
         print_grid(grid)
